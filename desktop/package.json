@@ -13,7 +13,8 @@
     },
     "productName": "Gateway",
     "win": {
-      "target": "portable"
+      "target": "portable",
+      "icon": "build/icon.png"
     }
   },
   "description": "Gateway Windows portable desktop console",
@@ -28,7 +29,7 @@
     "dist": "electron-builder --win portable --x64",
     "start": "electron ."
   },
-  "version": "1.0.4",
+  "version": "1.0.5",
   "productName": "Gateway",
   "overrides": {
     "tar": "^8.1.4",
