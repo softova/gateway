@@ -56,3 +56,19 @@
 | 代码签名 | 已知项 | 无 Authenticode 证书，未签名；更新流程已有 SHA-256 强制校验，签名待预算/证书 |
 
 验证：假 encrypt/decrypt 注入实测旧明文自动迁移为密文、加 Key 落盘密文、重启解密读回一致、无二次加密；管理接口无令牌/跨站 403、带令牌 200、SSRF 四例拦截、config.json 0600；node test.js 通过。
+
+## v1.0.4（老师 v1.0.3 审核剩余项，2026-12-07）
+
+| 编号 | 结果 | 说明 |
+| --- | --- | --- |
+| SEC-A | 已修复 | gateway.js 三个异步处理函数校验 JSON 为普通对象（原始值返回 400），调度统一 .catch() 兜底 500，畸形请求不崩进程 |
+| SEC-B | 已修复 | gateway.js requestHostName 方括号解析改 end > 1 写法，空 Host 视为外网 |
+| SEC-C | 已修复 | gateway.js 与桌面端 isExternal* 同时校验 socket.remoteAddress，公网对端伪造 Host 也强制令牌 |
+| SEC-D | 已修复 | 桌面端 readBody 改 Buffer 拼接，多字节字符不损坏，返回值保证普通对象 |
+| SEC-E | 已修复 | 表格旧表头模式导入前校验 baseUrl 为公网 https，内网/http 行跳过计数；本地 http 上游需手动添加（安全取舍，README 已注明） |
+| SEC-F | 已修复 | loadConfig 解析失败备份 config.json.corrupt.<ts> 不覆盖；密文在解密不可用时保留原文件不清空 |
+| SEC-G/H/I | 已修复 | 脱敏增加 nvapi-/AIza/gsk_ 前缀；流式转发错误与断连清理；供应商 id 字符集校验 |
+| DEP-01 | 方案 A | overrides.glob 升 ^14.0.6，锁文件解析 14.0.8（超出 14.0.6 修复线）；tar/minimatch overrides 保持；本地 npm audit 接口仍被 registry 策略拦截，以 CI 打包实测为保留条件 |
+| CFG-01 | 方案 A | /v1/* 仅在 requireToken 或已设网关令牌时返回 CORS *，本地免令牌模式关闭通配 CORS（桌面端与 gateway.js 一致）；本地 CLI/桌面客户端不受影响 |
+| HYG-01 | 已清理 | test-config.json、test-usage.jsonl 已从仓库与工作副本删除（.gitignore 已覆盖），源码包排除 |
+| 代码签名 | 已知项 | 无 Authenticode 证书，未签名；更新链路已有 HTTPS 白名单 + SHA-256 强制校验 |

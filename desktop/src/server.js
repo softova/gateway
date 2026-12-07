@@ -132,10 +132,25 @@ function loadConfig() {
   if (!fs.existsSync(configPath)) {
     cfg = defaultConfig();
     saveConfig();
-  } else {
-    try { cfg = normalizeConfig(mapSecrets(JSON.parse(fs.readFileSync(configPath, 'utf8')), decryptSecret)); } catch { cfg = defaultConfig(); }
-    saveConfig();
+    return;
   }
+  let rawText = '';
+  try { rawText = fs.readFileSync(configPath, 'utf8'); } catch { cfg = defaultConfig(); return; }
+  let parsed;
+  try { parsed = JSON.parse(rawText); } catch {
+    try { fs.copyFileSync(configPath, configPath + '.corrupt.' + Date.now()); } catch {}
+    cfg = defaultConfig();
+    return;
+  }
+  const hasCipher = rawText.includes(ENC_PREFIX);
+  if (hasCipher && !secretCrypto) {
+    // Decryption unavailable: keep ciphertext on disk untouched; run with
+    // secrets blanked in memory rather than overwriting and losing keys.
+    cfg = normalizeConfig(mapSecrets(parsed, decryptSecret));
+    return;
+  }
+  cfg = normalizeConfig(mapSecrets(parsed, decryptSecret));
+  saveConfig();
 }
 let usageCache = { size: -1, mtime: 0, data: [] };
 function readUsage() {
@@ -152,6 +167,8 @@ function logUsage(e) { fs.mkdirSync(dataDir, { recursive: true }); fs.appendFile
 function providerById(pid) { return cfg.providers.find(p => p.id === pid); }
 function keyById(pid, kid) { const p = providerById(pid); return p && p.keys.find(k => k.id === kid); }
 function isExternal(req) {
+  const remote = req.socket && req.socket.remoteAddress;
+  if (remote && !isPrivateIp(remote)) return true;
   const h = req.headers || {};
   if (h['cf-connecting-ip'] || h['cf-ray'] || h['x-forwarded-for'] || h['x-forwarded-host'] || h.forwarded) return true;
   let host = String(h.host || '').toLowerCase();
@@ -186,8 +203,9 @@ function authorized(req) {
   if (cfg.requireToken === false) return true;
   return !cfg.gatewayToken || tokenMatches(req);
 }
+function corsEnabled() { return cfg.requireToken === true || !!cfg.gatewayToken; }
 function sendJson(res, status, obj, cors) { const body = JSON.stringify(obj); const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }; if (cors) { headers['Access-Control-Allow-Origin'] = '*'; headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-API-Key'; headers['Access-Control-Allow-Methods'] = 'GET,POST,DELETE,OPTIONS'; } res.writeHead(status, headers); res.end(body); }
-function readBody(req) { return new Promise(resolve => { let d = ''; let done = false; const finish = v => { if (!done) { done = true; resolve(v); } }; req.on('data', c => { d += c; if (d.length > 8 * 1024 * 1024) { finish({}); req.destroy(); } }); req.on('end', () => { try { finish(d ? JSON.parse(d) : {}); } catch { finish({}); } }); req.on('error', () => finish({})); }); }
+function readBody(req) { return new Promise(resolve => { const chunks = []; let size = 0; let done = false; const finish = v => { if (!done) { done = true; resolve(v && typeof v === 'object' && !Array.isArray(v) ? v : {}); } }; req.on('data', c => { size += c.length; if (size > 8 * 1024 * 1024) { finish({}); req.destroy(); return; } chunks.push(c); }); req.on('end', () => { const d = Buffer.concat(chunks).toString('utf8'); try { finish(d ? JSON.parse(d) : {}); } catch { finish({}); } }); req.on('error', () => finish({})); }); }
 function upstreamUrl(baseUrl, suffix) { return String(baseUrl || '').replace(/\/+$/, '') + suffix; }
 function fetchJson(url, options = {}) {
   return new Promise((resolve, reject) => {
@@ -372,6 +390,7 @@ async function importSheet(url) {
         const baseUrl = pick(row, ['baseurl', 'base', 'url', 'endpoint']);
         const label = pick(row, ['label', 'name', 'note', 'remark']);
         if (!key || !provider) { skipped++; continue; }
+        if (baseUrl) await assertSafePublicHttpsUrl(baseUrl);
         const p = ensureProvider(provider, baseUrl, model);
         const existing = p.keys.find(k => k.value === key);
         if (existing) { existing.label = label || existing.label; existing.source = 'sheet'; updated++; }
@@ -653,7 +672,7 @@ async function handleChat(req, res, body) {
       if (r.status === 429) markLimited(c.key);
       saveConfig();
       logUsage({ ts: nowIso(), provider: c.provider.id, model: c.model, keyId: c.key.id, status: r.status, ok, latencyMs, promptTokens: (r.json && r.json.usage && r.json.usage.prompt_tokens) || 0, completionTokens: (r.json && r.json.usage && r.json.usage.completion_tokens) || 0, error: ok ? '' : ('HTTP ' + r.status) });
-      if (ok) { res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }); res.end(r.text); return; }
+      if (ok) { res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, corsEnabled() ? { 'Access-Control-Allow-Origin': '*' } : {})); res.end(r.text); return; }
       last = r;
       if (![401, 403, 404, 408, 409, 429, 500, 502, 503, 504].includes(r.status)) break;
     } catch (e) {
@@ -663,7 +682,7 @@ async function handleChat(req, res, body) {
       last = { status: 502, text: JSON.stringify({ error: { message: e.message } }) };
     }
   }
-  res.writeHead((last && last.status) || 502, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+  res.writeHead((last && last.status) || 502, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, corsEnabled() ? { 'Access-Control-Allow-Origin': '*' } : {}));
   res.end((last && last.text) || JSON.stringify({ error: { message: 'all providers failed' } }));
 }
 function cloudflaredPath() {
@@ -733,6 +752,7 @@ function start(options = {}) {
           if (origin && origin !== 'null') { sendJson(res, 403, { error: { message: 'forbidden' } }); return; }
           res.writeHead(204, { 'Access-Control-Allow-Origin': 'null', 'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' }); res.end(); return;
         }
+        if (!corsEnabled()) { sendJson(res, 403, { error: { message: 'forbidden' } }); return; }
         sendJson(res, 200, { ok: true }, true); return;
       }
       if (u.pathname === '/health') { sendJson(res, 200, { ok: true }); return; }
@@ -742,8 +762,8 @@ function start(options = {}) {
         if (origin === 'null') res.setHeader('Access-Control-Allow-Origin', 'null');
       }
       if (u.pathname === '/api/state') { sendJson(res, 200, publicState()); return; }
-      if (u.pathname === '/v1/models') { if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }, true); return; } const data = [{ id: 'group/free-eco', object: 'model', owned_by: 'gateway' }]; for (const c of candidates()) data.push({ id: c.provider.id + '/' + c.model, object: 'model', owned_by: c.provider.id }); sendJson(res, 200, { object: 'list', data }, true); return; }
-      if (u.pathname === '/v1/chat/completions' && req.method === 'POST') { if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }, true); return; } const body = await readBody(req); await handleChat(req, res, body); return; }
+      if (u.pathname === '/v1/models') { if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }, corsEnabled()); return; } const data = [{ id: 'group/free-eco', object: 'model', owned_by: 'gateway' }]; for (const c of candidates()) data.push({ id: c.provider.id + '/' + c.model, object: 'model', owned_by: c.provider.id }); sendJson(res, 200, { object: 'list', data }, corsEnabled()); return; }
+      if (u.pathname === '/v1/chat/completions' && req.method === 'POST') { if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }, corsEnabled()); return; } const body = await readBody(req); await handleChat(req, res, body); return; }
       if (u.pathname === '/api/keys' && req.method === 'POST') {
         const b = await readBody(req);
         if (b.action === 'delete') { const p = providerById(b.providerId); if (p) { p.keys = p.keys.filter(k => k.id !== b.keyId); p.keys.forEach((k, i) => k.priority = i + 1); if (!p.keys.length && (p.id === 'custom' || !['nvidia','cohere','cloudflare'].includes(p.id))) { cfg.providers = cfg.providers.filter(x => x.id !== p.id); cfg.routes = cfg.routes.filter(r => r.provider !== p.id); } } saveConfig(); sendJson(res, 200, { ok: true }); return; }

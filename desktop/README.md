@@ -66,7 +66,7 @@ Key 有三种进入方式：
 | `provider` | 是 | 供应商标识，如 `nvidia`、`cohere`、`cloudflare`、`gemini` |
 | `model` | 是 | 模型 ID，如 `nvidia/nemotron-3.5-super-vl-120b-a12b` |
 | `key` | 是 | API Key。空行会被跳过 |
-| `baseUrl` | 否 | 接口地址。不填则用该供应商的默认地址 |
+| `baseUrl` | 否 | 接口地址。不填则用该供应商的默认地址。表格导入只接受公网 https 地址，内网或 http 地址的行会被跳过（防 SSRF）；本地 http 上游请在软件里手动添加 |
 | `label` | 否 | 这把 Key 的备注名，如“主力 Key” |
 | `enabled` | 否 | 预留列，当前版本导入后默认启用 |
 | `priority` | 否 | 预留列，当前版本按表格顺序导入 |

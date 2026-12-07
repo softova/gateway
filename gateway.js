@@ -72,7 +72,7 @@ function redactText(s) {
   if (!REDACT || typeof s !== 'string') return s;
   return s
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
-    .replace(/\b(sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,})\b/g, '[secret]');
+    .replace(/\b(sk-[A-Za-z0-9_-]{16,}|nvapi-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{16,}|gsk_[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9._-]{16,})\b/g, '[secret]');
 }
 
 function redactMessages(messages) {
@@ -142,16 +142,27 @@ function isRetryable(status) {
   return status === 429 || status === 408 || (status >= 500 && status < 600);
 }
 
-function sendJson(res, status, obj) {
+function corsEnabled() { return cfg.requireToken === true || !!TOKEN; }
+function corsHeaders() { return corsEnabled() ? { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' } : {}; }
+function sendJson(res, status, obj, cors) {
   const body = JSON.stringify(obj);
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) });
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), ...(cors ? corsHeaders() : {}) });
   res.end(body);
 }
+function isPlainObject(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 
 function requestHostName(req) {
   const raw = String(req.headers.host || '').trim().toLowerCase();
-  if (raw.startsWith('[')) return raw.slice(1).split(']')[0];
+  if (raw.startsWith('[')) { const end = raw.indexOf(']'); return end > 1 ? raw.slice(1, end) : raw.split(':')[0]; }
   return raw.split(':')[0];
+}
+function isPrivateRemoteAddr(addr) {
+  let a = String(addr || '').trim().toLowerCase();
+  if (a.startsWith('[') && a.endsWith(']')) a = a.slice(1, -1);
+  if (a.startsWith('::ffff:')) a = a.slice(7);
+  if (!a) return false;
+  if (a === '::1' || a === '::' || /^fe[89ab]/.test(a) || a.startsWith('fc') || a.startsWith('fd')) return true;
+  return isPrivateHostName(a) || /^0\./.test(a) || /^169\.254\./.test(a) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a);
 }
 function isPrivateHostName(host) {
   return host === 'localhost' || host === '::1' || host.endsWith('.local')
@@ -160,7 +171,10 @@ function isPrivateHostName(host) {
 }
 function isExternalRequest(req) {
   const host = requestHostName(req);
-  return !!(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] || (host && !isPrivateHostName(host)));
+  const remote = req.socket && req.socket.remoteAddress;
+  if (remote && !isPrivateRemoteAddr(remote)) return true;
+  if (!host) return true;
+  return !!(req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.headers['x-forwarded-host'] || req.headers.forwarded || !isPrivateHostName(host));
 }
 function tokenMatches(req) {
   if (!TOKEN) return false;
@@ -182,6 +196,7 @@ async function handleChat(req, res) {
   let payload;
   try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch (_) { sendJson(res, 400, { error: { message: 'invalid JSON' } }); return; }
+  if (!isPlainObject(payload)) { sendJson(res, 400, { error: { message: 'JSON body must be an object' } }); return; }
 
   const targets = resolveTargets(payload.model);
   if (!targets.length) { sendJson(res, 404, { error: { message: 'unknown model: ' + payload.model } }); return; }
@@ -195,7 +210,9 @@ async function handleChat(req, res) {
     try {
       const r = await callProvider(target, payload, wantStream);
       if (r.stream) {
-        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', ...corsHeaders() });
+        r.stream.on('error', () => { try { res.destroy(); } catch (_) {} });
+        res.on('close', () => { try { r.stream.destroy(); } catch (_) {} });
         r.stream.pipe(res);
         logMeta({ t: new Date().toISOString(), req: payload.model, served: target.provider.id + '/' + target.model, status: 200, ms: Date.now() - started, stream: true });
         return;
@@ -203,7 +220,7 @@ async function handleChat(req, res) {
       if (r.status >= 200 && r.status < 300) {
         let usage = null;
         try { usage = JSON.parse(r.body).usage || null; } catch (_) {}
-        res.writeHead(r.status, { 'Content-Type': 'application/json' });
+        res.writeHead(r.status, { 'Content-Type': 'application/json', ...corsHeaders() });
         res.end(r.body);
         logMeta({ t: new Date().toISOString(), req: payload.model, served: target.provider.id + '/' + target.model, status: r.status, ms: Date.now() - started, usage });
         return;
@@ -216,7 +233,7 @@ async function handleChat(req, res) {
       logMeta({ t: new Date().toISOString(), req: payload.model, served: target.provider.id + '/' + target.model, status: 502, ms: Date.now() - started, retry: true });
     }
   }
-  res.writeHead(lastError ? lastError.status : 502, { 'Content-Type': 'application/json' });
+  res.writeHead(lastError ? lastError.status : 502, { 'Content-Type': 'application/json', ...corsHeaders() });
   res.end(lastError ? lastError.body : '{"error":{"message":"all providers failed"}}');
 }
 
@@ -348,10 +365,12 @@ async function readBody(req) {
 async function handleSaveSettings(req, res) {
   let data;
   try { data = JSON.parse(await readBody(req)); } catch (_) { sendJson(res, 400, { error: { message: 'invalid JSON' } }); return; }
+  if (!isPlainObject(data)) { sendJson(res, 400, { error: { message: 'JSON body must be an object' } }); return; }
+  if (!isPlainObject(data)) { sendJson(res, 400, { error: { message: 'JSON body must be an object' } }); return; }
   const next = JSON.parse(JSON.stringify(cfg));
   const byId = new Map((next.providers || []).map(p => [p.id, p]));
   for (const p of data.providers || []) {
-    if (!p || ['__proto__', 'constructor', 'prototype'].includes(String(p.id))) continue;
+    if (!p || !/^[a-zA-Z0-9_-]+$/.test(String(p.id || '')) || ['__proto__', 'constructor', 'prototype'].includes(String(p.id))) continue;
     const cur = byId.get(p.id) || { id: p.id };
     if (typeof p.baseUrl === 'string' && p.baseUrl.trim()) {
       let bu; try { bu = new URL(p.baseUrl.trim()); } catch (_) { sendJson(res, 400, { error: { message: 'baseUrl 无效' } }); return; }
@@ -484,15 +503,19 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/settings' || url.pathname === '/api/test') {
     if (!settingsAllowed(req)) { sendJson(res, 403, { error: { message: 'settings require local access or gateway token' } }); return; }
     if (req.method === 'GET' && url.pathname === '/api/settings') { sendJson(res, 200, maskedConfig()); return; }
-    if (req.method === 'POST' && url.pathname === '/api/settings') { handleSaveSettings(req, res); return; }
-    if (req.method === 'POST' && url.pathname === '/api/test') { handleTest(req, res); return; }
+    if (req.method === 'POST' && url.pathname === '/api/settings') { handleSaveSettings(req, res).catch(() => { if (!res.headersSent) sendJson(res, 500, { error: { message: 'internal error' } }); }); return; }
+    if (req.method === 'POST' && url.pathname === '/api/test') { handleTest(req, res).catch(() => { if (!res.headersSent) sendJson(res, 500, { error: { message: 'internal error' } }); }); return; }
   }
-  if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }); return; }
+  if (req.method === 'OPTIONS' && url.pathname.startsWith('/v1/')) {
+    if (!corsEnabled()) { sendJson(res, 403, { error: { message: 'forbidden' } }); return; }
+    res.writeHead(204, corsHeaders()); res.end(); return;
+  }
+  if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }, url.pathname.startsWith('/v1/')); return; }
   if (req.method === 'GET' && url.pathname === '/v1/models') {
     const data = [];
     for (const name of Object.keys(groups)) data.push({ id: 'group/' + name, object: 'model', owned_by: 'gateway' });
     for (const p of cfg.providers || []) for (const m of p.models || []) data.push({ id: p.id + '/' + m, object: 'model', owned_by: p.id });
-    sendJson(res, 200, { object: 'list', data });
+    sendJson(res, 200, { object: 'list', data }, true);
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/stats') {
@@ -507,7 +530,7 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
-  if (req.method === 'POST' && url.pathname === '/v1/chat/completions') { handleChat(req, res); return; }
+  if (req.method === 'POST' && url.pathname === '/v1/chat/completions') { handleChat(req, res).catch(() => { if (!res.headersSent) sendJson(res, 500, { error: { message: 'internal error' } }, true); }); return; }
   sendJson(res, 404, { error: { message: 'not found' } });
 });
 
