@@ -163,8 +163,8 @@ function renderRecent(){
   for(const r of rows.slice(0,20)){
     const d=document.createElement('div');
     const when=r.ts?new Date(r.ts).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}):'';
-    const detail=[when, r.latencyMs?('耗时 '+(r.latencyMs/1000).toFixed(1)+'s'):'', r.tokens?('Tokens '+fmt(r.tokens)):'', (!r.ok&&r.error)?esc(r.error):''].filter(Boolean).join(' · ');
-    d.innerHTML=`<span>${esc(r.provider)} · ${esc(r.model)}<br><span class="muted">${detail}</span></span><span class="pill ${r.ok?'green':'red'}">${r.ok?'成功':'失败 '+(r.status||'网络')}</span>`;
+    const detail=[esc(when), r.latencyMs?('耗时 '+(r.latencyMs/1000).toFixed(1)+'s'):'', r.tokens?('Tokens '+fmt(r.tokens)):'', (!r.ok&&r.error)?esc(r.error):''].filter(Boolean).join(' · ');
+    d.innerHTML=`<span>${esc(r.provider)} · ${esc(r.model)}<br><span class="muted">${detail}</span></span><span class="pill ${r.ok?'green':'red'}">${r.ok?'成功':'失败 '+esc(r.status||'网络')}</span>`;
     wrap.appendChild(d);
   }
 }

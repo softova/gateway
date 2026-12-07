@@ -300,16 +300,16 @@ async function load(){
   const noKey = d.providers.filter(p=>!p.hasKey);
   document.getElementById('cards').innerHTML = (noKey.length ? '<div class="card" style="border-color:#d8a13a"><h2>还没设置 Key</h2><div class="lbl">点上面的「设置 API Key」，把三家网站拿到的 Key 粘贴保存，就能开始用了。</div></div>' : '') + d.providers.map(p=>{
     let bar='', note='';
-    if (p.quota && p.quota.kind==='neurons'){ const pct=Math.min(100, p.stats.neurons/p.quota.daily*100); bar='<div class="bar '+(pct>85?'bad':pct>60?'warn':'')+'"><i style="width:'+pct+'%"></i></div>'; note='今日约 '+Math.round(p.stats.neurons)+' / '+p.quota.daily+' Neurons · '+p.quota.reset+' 重置'; }
-    if (p.quota && p.quota.kind==='monthlyCalls'){ const pct=Math.min(100, p.stats.month/p.quota.monthly*100); bar='<div class="bar '+(pct>85?'bad':pct>60?'warn':'')+'"><i style="width:'+pct+'%"></i></div>'; note='本月 '+p.stats.month+' / 约 '+p.quota.monthly+' 次'; }
-    if (p.quota && p.quota.kind==='rpm'){ note='无公布日上限 · 限速约 '+p.quota.rpm+' 次/分钟'; }
-    const st = p.stats.lastStatus==null?'—':(p.stats.lastStatus<300?'<span class="ok">'+p.stats.lastStatus+'</span>':'<span class="err">'+p.stats.lastStatus+'</span>');
+    if (p.quota && p.quota.kind==='neurons'){ const pct=Math.min(100, p.stats.neurons/p.quota.daily*100); bar='<div class="bar '+(pct>85?'bad':pct>60?'warn':'')+'"><i style="width:'+pct+'%"></i></div>'; note='今日约 '+Math.round(p.stats.neurons)+' / '+esc(p.quota.daily)+' Neurons · '+esc(p.quota.reset)+' 重置'; }
+    if (p.quota && p.quota.kind==='monthlyCalls'){ const pct=Math.min(100, p.stats.month/p.quota.monthly*100); bar='<div class="bar '+(pct>85?'bad':pct>60?'warn':'')+'"><i style="width:'+pct+'%"></i></div>'; note='本月 '+p.stats.month+' / 约 '+esc(p.quota.monthly)+' 次'; }
+    if (p.quota && p.quota.kind==='rpm'){ note='无公布日上限 · 限速约 '+esc(p.quota.rpm)+' 次/分钟'; }
+    const st = p.stats.lastStatus==null?'—':(p.stats.lastStatus<300?'<span class="ok">'+esc(p.stats.lastStatus)+'</span>':'<span class="err">'+esc(p.stats.lastStatus)+'</span>');
     return '<div class="card"><h2>'+esc(p.id)+'</h2><div class="model">'+p.models.map(esc).join('<br>')+'</div><div class="big">'+p.stats.today+'</div><div class="lbl">今日调用（成功 '+p.stats.todayOk+'）</div>'+bar+'<div class="lbl">'+note+'</div>'
       +'<div class="row"><span>今日 Tokens</span><b>'+(p.stats.inTok+p.stats.outTok).toLocaleString()+'</b></div>'
       +'<div class="row"><span>平均耗时</span><b>'+(p.stats.today?Math.round(p.stats.msSum/p.stats.today/100)/10+'s':'—')+'</b></div>'
       +'<div class="row"><span>最近状态</span><b>'+st+'</b></div></div>';
   }).join('');
-  document.getElementById('recent').innerHTML = d.recent.map(e=>'<tr><td>'+new Date(e.t).toLocaleTimeString()+'</td><td>'+esc(e.served)+'</td><td>'+(e.status<300?'<span class="ok">'+e.status+'</span>':'<span class="err">'+e.status+'</span>')+'</td><td>'+(Math.round(e.ms/100)/10)+'s</td><td>'+(e.usage?e.usage.total_tokens:'—')+'</td></tr>').join('');
+  document.getElementById('recent').innerHTML = d.recent.map(e=>'<tr><td>'+new Date(e.t).toLocaleTimeString()+'</td><td>'+esc(e.served)+'</td><td>'+(e.status<300?'<span class="ok">'+esc(e.status)+'</span>':'<span class="err">'+esc(e.status)+'</span>')+'</td><td>'+(Math.round(e.ms/100)/10)+'s</td><td>'+(e.usage?e.usage.total_tokens:'—')+'</td></tr>').join('');
 }
 load(); setInterval(load, 10000);
 </script></body></html>`;
@@ -323,7 +323,7 @@ function isLocalRequest(req) {
 function settingsAllowed(req) {
   const origin = String(req.headers.origin || '');
   if (origin) {
-    try { if (new URL(origin).host !== String(req.headers.host || '')) return false; } catch (_) { return false; }
+    try { if (new URL(origin).host.toLowerCase() !== String(req.headers.host || '').toLowerCase()) return false; } catch (_) { return false; }
   }
   if (isLocalRequest(req)) return true;
   return cfg.allowRemoteSettings === true && tokenMatches(req);

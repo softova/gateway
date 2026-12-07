@@ -157,7 +157,7 @@ desktop/
 
 ## 自己打包
 
-需要 Node.js（建议 20 以上）和 Windows 电脑：
+需要 Node.js 22.12 以上和 Windows 电脑：
 
 ```powershell
 cd desktop

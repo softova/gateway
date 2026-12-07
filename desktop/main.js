@@ -32,7 +32,7 @@ async function createWindow() {
       const updateDir = path.resolve(dir, 'update');
       const newExe = path.resolve(String(u.newExe || ''));
       const badChars = /[&|<>^%"\r\n]/;
-      if (!newExe.toLowerCase().startsWith(updateDir.toLowerCase() + path.sep) || !newExe.toLowerCase().endsWith('.exe') || badChars.test(newExe) || badChars.test(currentExe)) return;
+      if (!fs.existsSync(newExe) || !newExe.toLowerCase().startsWith(updateDir.toLowerCase() + path.sep) || !newExe.toLowerCase().endsWith('.exe') || badChars.test(newExe) || badChars.test(currentExe)) return;
       const cmd = path.join(dir, 'apply-update.cmd');
       const targetExe = path.join(path.dirname(currentExe), 'Gateway-Portable.exe'); fs.writeFileSync(cmd, `@echo off\r\ntimeout /t 3 /nobreak >nul\r\ntaskkill /IM Gateway-Portable.exe /F /T >nul 2>&1\r\ntaskkill /IM Gateway.exe /F /T >nul 2>&1\r\nfor /L %%i in (1,1,15) do (copy /y "${newExe}" "${targetExe}" >nul 2>&1 && goto done & timeout /t 1 /nobreak >nul)\r\n:done\r\nif /I not "${currentExe}"=="${targetExe}" del "${currentExe}" >nul 2>&1\r\nstart "" "${targetExe}"\r\n`);
       require('child_process').spawn('cmd.exe', ['/c', cmd], { detached: true, stdio: 'ignore', windowsHide: true }).unref();

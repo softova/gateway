@@ -148,9 +148,10 @@ function providerById(pid) { return cfg.providers.find(p => p.id === pid); }
 function keyById(pid, kid) { const p = providerById(pid); return p && p.keys.find(k => k.id === kid); }
 function isExternal(req) {
   const h = req.headers || {};
-  if (h['cf-connecting-ip'] || h['cf-ray'] || h['x-forwarded-for']) return true;
-  const host = String(h.host || '').split(':')[0].toLowerCase();
-  return host && host !== 'localhost' && host !== '127.0.0.1' && !/^192\.168\./.test(host) && !/^10\./.test(host) && !/^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
+  if (h['cf-connecting-ip'] || h['cf-ray'] || h['x-forwarded-for'] || h['x-forwarded-host'] || h.forwarded) return true;
+  let host = String(h.host || '').toLowerCase();
+  host = host.startsWith('[') ? host.slice(1, host.indexOf(']')) : host.split(':')[0];
+  return host && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && !/^192\.168\./.test(host) && !/^10\./.test(host) && !/^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
 }
 function tokenMatches(req) {
   const token = cfg.gatewayToken || '';
@@ -189,7 +190,10 @@ function fetchJson(url, options = {}) {
     const lib = u.protocol === 'http:' ? http : https;
     const body = options.body ? JSON.stringify(options.body) : null;
     const req = lib.request(u, { method: options.method || 'GET', headers: Object.assign(body ? { 'Content-Type': 'application/json' } : {}, options.headers || {}, body ? { 'Content-Length': Buffer.byteLength(body) } : {}), timeout: options.timeout || 120000 }, res => {
-      let d = ''; res.on('data', c => d += c); res.on('end', () => { let parsed = null; try { parsed = JSON.parse(d); } catch {} resolve({ status: res.statusCode, headers: res.headers, text: d, json: parsed }); });
+      const maxBytes = options.maxBytes || 16 * 1024 * 1024;
+      const chunks = []; let size = 0;
+      res.on('data', c => { size += c.length; if (size > maxBytes) { req.destroy(new Error('响应过大')); return; } chunks.push(c); });
+      res.on('end', () => { const d = Buffer.concat(chunks).toString('utf8'); let parsed = null; try { parsed = JSON.parse(d); } catch {} resolve({ status: res.statusCode, headers: res.headers, text: d, json: parsed }); });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', reject);
@@ -198,17 +202,28 @@ function fetchJson(url, options = {}) {
   });
 }
 function isPrivateIp(ip) {
-  if (net.isIPv4(ip)) {
-    const p = ip.split('.').map(Number);
+  let host = String(ip || '').trim().toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (net.isIPv4(host)) {
+    const p = host.split('.').map(Number);
     return p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 169 && p[1] === 254) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || p[0] >= 224;
   }
-  const low = String(ip).toLowerCase();
-  return low === '::1' || low === '::' || low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd') || low.startsWith('::ffff:127.') || low.startsWith('::ffff:10.') || low.startsWith('::ffff:192.168.') || low.startsWith('::ffff:169.254.');
+  if (host.startsWith('::ffff:')) {
+    const rest = host.slice(7);
+    if (net.isIPv4(rest)) return isPrivateIp(rest);
+    const m = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (m) {
+      const hi = parseInt(m[1], 16), lo = parseInt(m[2], 16);
+      return isPrivateIp([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'));
+    }
+    return true;
+  }
+  return host === '::1' || host === '::' || /^fe[89ab]/.test(host) || host.startsWith('fc') || host.startsWith('fd');
 }
 async function assertSafePublicHttpsUrl(url) {
   let u; try { u = new URL(url); } catch { throw new Error('链接无效'); }
   if (u.protocol !== 'https:') throw new Error('只允许 https 链接');
-  const host = u.hostname.toLowerCase();
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) throw new Error('不允许访问内网地址');
   if (net.isIP(host)) { if (isPrivateIp(host)) throw new Error('不允许访问内网地址'); return u; }
   const records = await dns.promises.lookup(host, { all: true });

@@ -6,3 +6,9 @@ GatewayData/
 desktop/node_modules/
 desktop/dist/
 *.tmp
+.env.*
+!.env.example
+test-config.json
+test-usage.jsonl
+desktop/data/
+*.log
