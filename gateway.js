@@ -30,7 +30,7 @@ let cfg;
 try { cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); }
 catch (_) {
   cfg = JSON.parse(JSON.stringify(DEFAULT_CONFIG));
-  try { fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2)); } catch (_) {}
+  try { fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), { mode: 0o600 }); fs.chmodSync(CONFIG_PATH, 0o600); } catch (_) {}
   console.log('No config found: created a starter config.json. Open the dashboard and use Settings to paste your API keys.');
 }
 
@@ -279,7 +279,7 @@ th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #202a36}th{color:
 input{width:100%;padding:10px;border-radius:8px;border:1px solid #26303c;background:#0f1419;color:#fff;margin:10px 0}
 button{width:100%;padding:10px;border:0;border-radius:8px;background:#3fb68b;color:#06281b;font-weight:600;cursor:pointer}
 </style></head><body>
-<div id="login" style="display:none"><h1>Softova<span>Gateway</span></h1><p class="sub">输入网关令牌查看用量</p><input id="tok" type="password" placeholder="gateway token"><button onclick="saveTok()">进入</button></div>
+<div id="login" style="display:none"><h1>Softova<span>Gateway</span></h1><p class="sub">输入网关令牌查看用量</p><input id="tok" type="password" placeholder="gateway token"><button id="saveTokBtn">进入</button></div>
 <div id="app" style="display:none"><header><h1>Softova<span>Gateway</span></h1><div class="sub" id="updated"></div><div style="margin-top:10px"><a href="/settings" style="color:#3fb68b;font-size:14px">⚙ 设置 API Key 与调度顺序</a></div></header><main>
 <section><h3>调度顺序 · group/free-eco</h3><div class="order" id="order"></div></section>
 <section><h3>供应商与额度（估算）</h3><div class="cards" id="cards"></div></section>
@@ -287,6 +287,8 @@ button{width:100%;padding:10px;border:0;border-radius:8px;background:#3fb68b;col
 </main></div>
 <script>
 let tok = localStorage.getItem('yg-token') || '';
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+document.getElementById('saveTokBtn').addEventListener('click', saveTok);
 function saveTok(){ tok = document.getElementById('tok').value.trim(); localStorage.setItem('yg-token', tok); load(); }
 async function load(){
   const r = await fetch('/api/stats', { headers: tok ? { Authorization: 'Bearer ' + tok } : {} });
@@ -294,7 +296,7 @@ async function load(){
   const d = await r.json();
   document.getElementById('login').style.display='none'; document.getElementById('app').style.display='block';
   document.getElementById('updated').textContent = '更新于 ' + new Date().toLocaleTimeString() + ' · 额度为按用量估算，官方余量以各站控制台为准';
-  document.getElementById('order').innerHTML = d.order.map((m,i)=>'<span class="chip"><b>'+(i+1)+'</b> '+m+'</span>').join('');
+  document.getElementById('order').innerHTML = d.order.map((m,i)=>'<span class="chip"><b>'+(i+1)+'</b> '+esc(m)+'</span>').join('');
   const noKey = d.providers.filter(p=>!p.hasKey);
   document.getElementById('cards').innerHTML = (noKey.length ? '<div class="card" style="border-color:#d8a13a"><h2>还没设置 Key</h2><div class="lbl">点上面的「设置 API Key」，把三家网站拿到的 Key 粘贴保存，就能开始用了。</div></div>' : '') + d.providers.map(p=>{
     let bar='', note='';
@@ -302,12 +304,12 @@ async function load(){
     if (p.quota && p.quota.kind==='monthlyCalls'){ const pct=Math.min(100, p.stats.month/p.quota.monthly*100); bar='<div class="bar '+(pct>85?'bad':pct>60?'warn':'')+'"><i style="width:'+pct+'%"></i></div>'; note='本月 '+p.stats.month+' / 约 '+p.quota.monthly+' 次'; }
     if (p.quota && p.quota.kind==='rpm'){ note='无公布日上限 · 限速约 '+p.quota.rpm+' 次/分钟'; }
     const st = p.stats.lastStatus==null?'—':(p.stats.lastStatus<300?'<span class="ok">'+p.stats.lastStatus+'</span>':'<span class="err">'+p.stats.lastStatus+'</span>');
-    return '<div class="card"><h2>'+p.id+'</h2><div class="model">'+p.models.join('<br>')+'</div><div class="big">'+p.stats.today+'</div><div class="lbl">今日调用（成功 '+p.stats.todayOk+'）</div>'+bar+'<div class="lbl">'+note+'</div>'
+    return '<div class="card"><h2>'+esc(p.id)+'</h2><div class="model">'+p.models.map(esc).join('<br>')+'</div><div class="big">'+p.stats.today+'</div><div class="lbl">今日调用（成功 '+p.stats.todayOk+'）</div>'+bar+'<div class="lbl">'+note+'</div>'
       +'<div class="row"><span>今日 Tokens</span><b>'+(p.stats.inTok+p.stats.outTok).toLocaleString()+'</b></div>'
       +'<div class="row"><span>平均耗时</span><b>'+(p.stats.today?Math.round(p.stats.msSum/p.stats.today/100)/10+'s':'—')+'</b></div>'
       +'<div class="row"><span>最近状态</span><b>'+st+'</b></div></div>';
   }).join('');
-  document.getElementById('recent').innerHTML = d.recent.map(e=>'<tr><td>'+new Date(e.t).toLocaleTimeString()+'</td><td>'+e.served+'</td><td>'+(e.status<300?'<span class="ok">'+e.status+'</span>':'<span class="err">'+e.status+'</span>')+'</td><td>'+(Math.round(e.ms/100)/10)+'s</td><td>'+(e.usage?e.usage.total_tokens:'—')+'</td></tr>').join('');
+  document.getElementById('recent').innerHTML = d.recent.map(e=>'<tr><td>'+new Date(e.t).toLocaleTimeString()+'</td><td>'+esc(e.served)+'</td><td>'+(e.status<300?'<span class="ok">'+e.status+'</span>':'<span class="err">'+e.status+'</span>')+'</td><td>'+(Math.round(e.ms/100)/10)+'s</td><td>'+(e.usage?e.usage.total_tokens:'—')+'</td></tr>').join('');
 }
 load(); setInterval(load, 10000);
 </script></body></html>`;
@@ -319,6 +321,10 @@ function isLocalRequest(req) {
   return socketLocal && !isExternalRequest(req);
 }
 function settingsAllowed(req) {
+  const origin = String(req.headers.origin || '');
+  if (origin) {
+    try { if (new URL(origin).host !== String(req.headers.host || '')) return false; } catch (_) { return false; }
+  }
   if (isLocalRequest(req)) return true;
   return cfg.allowRemoteSettings === true && tokenMatches(req);
 }
@@ -345,8 +351,13 @@ async function handleSaveSettings(req, res) {
   const next = JSON.parse(JSON.stringify(cfg));
   const byId = new Map((next.providers || []).map(p => [p.id, p]));
   for (const p of data.providers || []) {
+    if (!p || ['__proto__', 'constructor', 'prototype'].includes(String(p.id))) continue;
     const cur = byId.get(p.id) || { id: p.id };
-    if (typeof p.baseUrl === 'string' && p.baseUrl.trim()) cur.baseUrl = p.baseUrl.trim();
+    if (typeof p.baseUrl === 'string' && p.baseUrl.trim()) {
+      let bu; try { bu = new URL(p.baseUrl.trim()); } catch (_) { sendJson(res, 400, { error: { message: 'baseUrl 无效' } }); return; }
+      if (bu.protocol !== 'http:' && bu.protocol !== 'https:') { sendJson(res, 400, { error: { message: 'baseUrl 只允许 http/https' } }); return; }
+      cur.baseUrl = p.baseUrl.trim();
+    }
     if (typeof p.apiKey === 'string' && p.apiKey.trim()) { cur.apiKey = p.apiKey.trim(); delete cur.apiKeyEnv; }
     if (Array.isArray(p.models)) cur.models = p.models.map(x => String(x).trim()).filter(Boolean);
     byId.set(p.id, cur);
@@ -354,6 +365,7 @@ async function handleSaveSettings(req, res) {
   next.providers = [...byId.values()];
   if (data.groups && typeof data.groups === 'object') {
     for (const [name, list] of Object.entries(data.groups)) {
+      if (['__proto__', 'constructor', 'prototype'].includes(name)) continue;
       if (Array.isArray(list)) next.groups = next.groups || {}, next.groups[name] = list.map(x => String(x).trim()).filter(Boolean);
     }
   }
@@ -362,7 +374,8 @@ async function handleSaveSettings(req, res) {
   if (typeof data.allowRemoteSettings === 'boolean') next.allowRemoteSettings = data.allowRemoteSettings;
   if (next.externalAccess === true && !next.gatewayToken) { sendJson(res, 400, { error: { message: 'external access requires a gateway token' } }); return; }
   const tmp = CONFIG_PATH + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch (_) {}
   fs.renameSync(tmp, CONFIG_PATH);
   cfg = next;
   TOKEN = cfg.gatewayToken || '';
@@ -409,23 +422,25 @@ a{color:#3fb68b}
 <div class="card"><h2 style="font-size:15px;margin:0">调度顺序（group/free-eco）</h2>
 <p class="hint">每行一个，排前面的先用，限流或报错自动换下一行。格式：供应商/模型ID。</p>
 <textarea id="order" rows="5"></textarea></div>
-<button onclick="save()">保存设置</button>
+<button id="saveBtn">保存设置</button>
 <a href="/" style="margin-left:12px">← 回到用量页</a>
 <p id="msg"></p>
 <script>
 let tok = localStorage.getItem('yg-token') || '';
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function headers(){ return tok ? { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }; }
 async function load(){
   const r = await fetch('/api/settings', { headers: headers() });
   if (r.status === 401 || r.status === 403) { document.getElementById('msg').innerHTML = '<span class="err">需要网关令牌：先回用量页登录，再回来设置。</span>'; return; }
   const d = await r.json();
   document.getElementById('providers').innerHTML = d.providers.map(p =>
-    '<div class="card"><h2 style="font-size:15px;margin:0">' + p.id + (p.hasKey ? ' <span class="ok">● 已设置 Key</span>' : ' <span class="err">● 还没有 Key</span>') + '</h2>'
-    + '<label>接口地址 baseUrl</label><input id="base-' + p.id + '" value="' + p.baseUrl + '">'
-    + '<label>API Key（留空 = 不改）</label><input id="key-' + p.id + '" type="password" placeholder="' + (p.hasKey ? '已保存，留空保持不变' : '粘贴你的 Key') + '">'
-    + '<label>模型 ID（多个用逗号分隔）</label><input id="models-' + p.id + '" value="' + p.models.join(', ') + '">'
-    + '<button class="ghost" onclick="test(\\'' + p.id + '\\')">测试连接</button> <span id="test-' + p.id + '"></span></div>'
+    '<div class="card"><h2 style="font-size:15px;margin:0">' + esc(p.id) + (p.hasKey ? ' <span class="ok">● 已设置 Key</span>' : ' <span class="err">● 还没有 Key</span>') + '</h2>'
+    + '<label>接口地址 baseUrl</label><input id="base-' + esc(p.id) + '" value="' + esc(p.baseUrl) + '">'
+    + '<label>API Key（留空 = 不改）</label><input id="key-' + esc(p.id) + '" type="password" placeholder="' + (p.hasKey ? '已保存，留空保持不变' : '粘贴你的 Key') + '">'
+    + '<label>模型 ID（多个用逗号分隔）</label><input id="models-' + esc(p.id) + '" value="' + esc(p.models.join(', ')) + '">'
+    + '<button class="ghost testBtn" data-pid="' + esc(p.id) + '">测试连接</button> <span id="test-' + esc(p.id) + '"></span></div>'
   ).join('');
+  document.querySelectorAll('.testBtn').forEach(b => b.addEventListener('click', () => test(b.dataset.pid)));
   document.getElementById('order').value = (d.groups['free-eco'] || []).join('\\n');
   document.getElementById('external-access').checked = !!d.externalAccess;
   document.getElementById('allow-remote-settings').checked = !!d.allowRemoteSettings;
@@ -435,7 +450,7 @@ async function test(id){
   const el = document.getElementById('test-' + id); el.textContent = '测试中…';
   const r = await fetch('/api/test', { method: 'POST', headers: headers(), body: JSON.stringify({ providerId: id }) });
   const d = await r.json();
-  el.innerHTML = d.ok ? '<span class="ok">通了（' + d.ms + 'ms）</span>' : '<span class="err">没通：' + (d.error || ('状态 ' + d.status)) + '</span>';
+  el.innerHTML = d.ok ? '<span class="ok">通了（' + esc(d.ms) + 'ms）</span>' : '<span class="err">没通：' + esc(d.error || ('状态 ' + d.status)) + '</span>';
 }
 async function save(){
   const ids = [...document.querySelectorAll('[id^="base-"]')].map(e => e.id.slice(5));
@@ -453,17 +468,19 @@ async function save(){
   };
   const r = await fetch('/api/settings', { method: 'POST', headers: headers(), body: JSON.stringify({ providers, groups, ...security }) });
   const d = await r.json();
-  document.getElementById('msg').innerHTML = d.ok ? '<span class="ok">保存成功，立即生效。</span>' : '<span class="err">保存失败：' + ((d.error && d.error.message) || r.status) + '</span>';
+  document.getElementById('msg').innerHTML = d.ok ? '<span class="ok">保存成功，立即生效。</span>' : '<span class="err">保存失败：' + esc((d.error && d.error.message) || r.status) + '</span>';
   if (d.ok) load();
 }
+document.getElementById('saveBtn').addEventListener('click', save);
 load();
 </script></main></body></html>`;
 
+const HTML_HEADERS = { 'Content-Type': 'text/html; charset=utf-8', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer' };
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://localhost');
+  let url; try { url = new URL(req.url, 'http://localhost'); } catch (_) { sendJson(res, 400, { error: { message: 'bad request' } }); return; }
   if (url.pathname === '/health') { sendJson(res, 200, { ok: true }); return; }
-  if (url.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(DASHBOARD); return; }
-  if (url.pathname === '/settings') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); res.end(SETTINGS_PAGE); return; }
+  if (url.pathname === '/') { res.writeHead(200, HTML_HEADERS); res.end(DASHBOARD); return; }
+  if (url.pathname === '/settings') { res.writeHead(200, HTML_HEADERS); res.end(SETTINGS_PAGE); return; }
   if (url.pathname === '/api/settings' || url.pathname === '/api/test') {
     if (!settingsAllowed(req)) { sendJson(res, 403, { error: { message: 'settings require local access or gateway token' } }); return; }
     if (req.method === 'GET' && url.pathname === '/api/settings') { sendJson(res, 200, maskedConfig()); return; }

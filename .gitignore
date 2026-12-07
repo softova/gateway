@@ -1,0 +1,8 @@
+.env
+config.json
+usage.jsonl
+token.txt
+GatewayData/
+desktop/node_modules/
+desktop/dist/
+*.tmp

@@ -3,7 +3,12 @@ let state = null;
 let filter = 'all';
 const $ = id => document.getElementById(id);
 function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),3200); }
-async function api(path, body){ const r=await fetch(API+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error((j.error&&j.error.message)||('HTTP '+r.status)); return j; }
+let adminTokenCache='';
+async function adminHeaders(){ if(!adminTokenCache && window.gatewayAdmin) { try{ adminTokenCache=await window.gatewayAdmin.getToken(); }catch(e){} } return adminTokenCache?{'X-Admin-Token':adminTokenCache}:{}; }
+async function api(path, body){ const r=await fetch(API+path,{method:body?'POST':'GET',headers:Object.assign({'Content-Type':'application/json'},await adminHeaders()),body:body?JSON.stringify(body):undefined}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error((j.error&&j.error.message)||('HTTP '+r.status)); return j; }
+function safeColor(c){ return ['green','yellow','red','gray','blue'].includes(c)?c:'gray'; }
+let tokenShown=false;
+function renderToken(){ const t=(state&&state.gatewayToken)||''; $('tokenState').textContent=t?(tokenShown?t:'••••••••'+t.slice(-4)):'尚未生成'; const b=$('tokenShow'); if(b) b.textContent=tokenShown?'隐藏令牌':'显示令牌'; }
 function fmt(n){ return Number(n||0).toLocaleString('zh-CN'); }
 function esc(s){ return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 async function copyText(text){ await navigator.clipboard.writeText(text); toast('已复制'); }
@@ -27,7 +32,7 @@ async function load(){
     $('tunnelBadge').className='pill '+(state.tunnel.status==='running'?'green':(state.tunnel.status==='starting'?'yellow':'gray'));
     $('sheetUrl').value=state.sheetUrl||'';
     if(document.activeElement!==$('fixedUrlInput')) $('fixedUrlInput').value=state.fixedUrl||(state.tunnel.url?state.tunnel.url+'/v1':'');
-    $('tokenState').textContent=state.gatewayToken||'尚未生成';
+    renderToken();
     $('requestSummary').textContent='今日 '+state.totals.todayCalls+' 次 · 成功 '+state.totals.todayOk+' 次';
     document.querySelectorAll('.modeBtn').forEach(b=>b.classList.toggle('active', b.dataset.mode===state.routingMode));
     if($('modeLabel')) $('modeLabel').textContent=state.routingMode==='balanced'?'智能均衡':'顺序模式';
@@ -99,7 +104,7 @@ function renderProviders(){
     for(const k of p.keys){
       const pid=k._pid||p.id;
       const tr=document.createElement('tr'); tr.draggable=true; tr.dataset.keyId=k.id; tr.dataset.providerId=pid; tr.title='拖动调整顺序';
-      tr.innerHTML=`<td><strong>${esc(k.label)}</strong><div class="muted mono">${esc(k.masked)} · ${esc(k.source)}${k._pname?' · '+esc(k._pname):''}</div></td><td><span class="pill ${k.status.color}"><span class="dot"></span>${esc(k.status.label)}</span><div class="muted">${esc(k.lastError||'')}</div></td><td>${fmt(k.today.calls)} 次<div class="muted">成功 ${fmt(k.today.ok)} · Tokens ${fmt(k.today.tokens)}</div></td><td><label class="switch"><input type="checkbox" ${k.enabled?'checked':''}><span class="slider"></span></label></td><td><button class="btn ghost small up">上移</button> <button class="btn ghost small down">下移</button> <button class="btn soft small test">测试</button> <button class="btn danger small del">删除</button></td>`;
+      tr.innerHTML=`<td><strong>${esc(k.label)}</strong><div class="muted mono">${esc(k.masked)} · ${esc(k.source)}${k._pname?' · '+esc(k._pname):''}</div></td><td><span class="pill ${safeColor(k.status.color)}"><span class="dot"></span>${esc(k.status.label)}</span><div class="muted">${esc(k.lastError||'')}</div></td><td>${fmt(k.today.calls)} 次<div class="muted">成功 ${fmt(k.today.ok)} · Tokens ${fmt(k.today.tokens)}</div></td><td><label class="switch"><input type="checkbox" ${k.enabled?'checked':''}><span class="slider"></span></label></td><td><button class="btn ghost small up">上移</button> <button class="btn ghost small down">下移</button> <button class="btn soft small test">测试</button> <button class="btn danger small del">删除</button></td>`;
       tr.querySelector('input').addEventListener('change', async e=>{ await api('/api/keys',{action:'toggle',providerId:pid,keyId:k.id,enabled:e.target.checked}); toast('已更新'); load(); });
       tr.querySelector('.up').addEventListener('click', async ()=>{ const prev=tr.previousElementSibling; if(prev&&prev.dataset.providerId===pid) tbody.insertBefore(tr,prev); await saveOrder(pid,tbody); });
       tr.querySelector('.down').addEventListener('click', async ()=>{ const next=tr.nextElementSibling; if(next&&next.dataset.providerId===pid) tbody.insertBefore(next,tr); await saveOrder(pid,tbody); });
@@ -179,9 +184,11 @@ $('namedStart').onclick=async()=>{ const hostname=$('namedHost').value.trim(); c
 $('tunnelStart').onclick=async()=>{ toast('正在生成外网地址，首次会下载隧道组件'); const r=await api('/api/tunnel/start',{}); if(r.tunnel&&r.tunnel.error) toast(r.tunnel.error); setTimeout(load,2500); };
 $('tunnelReset').onclick=async()=>{ await api('/api/tunnel/reset',{}); toast('正在重置外网地址'); setTimeout(load,2500); };
 $('tunnelStop').onclick=async()=>{ await api('/api/tunnel/stop',{}); toast('外网地址已停止'); load(); };
-$('tokenReset').onclick=async()=>{ const r=await api('/api/token/reset',{}); $('tokenState').textContent=r.token; $('tokenBox').textContent='新令牌已生成，已显示在上面的网关令牌里。'; toast('令牌已重置'); load(); };
-$('tokenCopy').onclick=()=>copyText($('tokenState').textContent);
-$('tokenSave').onclick=async()=>{ const r=await api('/api/token/set',{token:$('tokenCustom').value.trim()}); $('tokenState').textContent=r.token; $('tokenCustom').value=''; $('tokenBox').textContent='令牌已保存并启用。'; toast('令牌已启用'); load(); };
+$('tokenReset').onclick=async()=>{ await api('/api/token/reset',{}); tokenShown=false; $('tokenBox').textContent='新令牌已生成，默认遮罩显示，点“显示令牌”查看。'; toast('令牌已重置'); load(); };
+$('tokenCopy').onclick=()=>{ const t=(state&&state.gatewayToken)||''; if(t) copyText(t); };
+if($('tokenShow')) $('tokenShow').onclick=()=>{ tokenShown=!tokenShown; renderToken(); };
+if($('downloadLogs')) $('downloadLogs').onclick=async()=>{ try{ const r=await fetch(API+'/api/logs/download',{headers:await adminHeaders()}); if(!r.ok) throw new Error('HTTP '+r.status); const blob=await r.blob(); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='gateway-usage.jsonl'; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000); }catch(e){ toast('下载失败：'+e.message); } };
+$('tokenSave').onclick=async()=>{ await api('/api/token/set',{token:$('tokenCustom').value.trim()}); tokenShown=false; $('tokenCustom').value=''; $('tokenBox').textContent='令牌已保存并启用，默认遮罩显示。'; toast('令牌已启用'); load(); };
 $('copyAddr').onclick=async()=>{ const url=state&&state.tunnel.url?state.tunnel.url+'/v1':'http://127.0.0.1:3427/v1'; await copyText('接口地址：'+url+'\n模型：group/free-eco\nAPI Key：填网关令牌（外网必填，本地可空）'); };
 $('fixedUrlEye').onclick=()=>{ const i=$('fixedUrlInput'); i.type=i.type==='password'?'text':'password'; $('fixedUrlEye').textContent=i.type==='password'?'显示':'隐藏'; };
 $('fixedUrlSave').onclick=async()=>{ await api('/api/settings',{fixedUrl:$('fixedUrlInput').value.trim()}); toast('固定地址已保存'); load(); };

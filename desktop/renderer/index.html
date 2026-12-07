@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src http://127.0.0.1:3427; object-src 'none'; base-uri 'none'">
 <title>Gateway</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -74,8 +75,8 @@
         <div class="kv"><span>外网接口地址</span><code id="externalUrl">尚未生成</code><button class="btn small soft copy" data-copy="externalUrl">复制</button></div>
         <div class="kv"><span>固定外网地址</span><input id="fixedUrlInput" type="password" placeholder="如 https://gateway.example.com/v1" style="min-width:300px"><span><button class="btn small soft" id="fixedUrlEye">显示</button> <button class="btn small soft" id="fixedUrlSave">保存</button> <button class="btn small soft" id="fixedUrlCopy">复制</button></span></div>
         <div class="kv"><span>模型 ID</span><code>group/free-eco</code><button class="btn small soft" id="copyModel">复制</button></div>
-        <div class="kv"><span>网关令牌</span><code id="tokenState">外网必填 · 本地可空</code><span><button class="btn small soft" id="tokenCopy">复制令牌</button> <button class="btn small soft" id="tokenReset">重新生成</button></span></div>
-        <div class="kv"><span>自定义令牌</span><input id="tokenCustom" placeholder="输入你自己的令牌，留空保存则自动生成" style="min-width:280px"><button class="btn small soft" id="tokenSave">保存并启用</button></div>
+        <div class="kv"><span>网关令牌</span><code id="tokenState">外网必填 · 本地可空</code><span><button class="btn small soft" id="tokenShow">显示令牌</button> <button class="btn small soft" id="tokenCopy">复制令牌</button> <button class="btn small soft" id="tokenReset">重新生成</button></span></div>
+        <div class="kv"><span>自定义令牌</span><input id="tokenCustom" type="password" autocomplete="off" placeholder="输入你自己的令牌，留空保存则自动生成" style="min-width:280px"><button class="btn small soft" id="tokenSave">保存并启用</button></div>
         <div id="tokenBox" class="result">外网访问时，把上面的网关令牌填到软件 API Key。</div>
       </div>
     </section>
@@ -105,7 +106,7 @@
       <div class="panel tunnel-panel">
         <div class="panel-head"><div><h2>Cloudflare 隧道</h2><p>不用域名、不用开路由器端口。临时地址重启后可能变化。</p></div><span id="tunnelBadge" class="pill gray">未启动</span></div>
         <div class="addr" id="externalAddr">尚未生成</div>
-        <div class="row" style="margin-bottom:10px"><input id="namedHost" placeholder="固定地址，如 gateway.example.com" style="min-width:260px"><input id="namedToken" placeholder="Cloudflare Tunnel 令牌" style="min-width:260px"><button id="namedStart" class="btn primary">保存并启动固定地址</button></div>
+        <div class="row" style="margin-bottom:10px"><input id="namedHost" placeholder="固定地址，如 gateway.example.com" style="min-width:260px"><input id="namedToken" type="password" autocomplete="off" placeholder="Cloudflare Tunnel 令牌" style="min-width:260px"><button id="namedStart" class="btn primary">保存并启动固定地址</button></div>
         <div class="row"><button id="tunnelStart" class="btn primary">生成临时地址</button><button id="tunnelReset" class="btn soft">重置地址</button><button id="tunnelStop" class="btn danger">停止</button><button id="copyAddr" class="btn soft">复制填写信息</button></div>
         <details class="tunnel-doc" open>
           <summary>固定地址说明：域名和令牌是什么意思</summary>
@@ -137,7 +138,7 @@
         <div id="recent" class="recent"></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><div><h2>历史记录（最近 30 天）</h2><p>按日期统计调用、成功与 Token</p></div><a class="btn soft" href="/api/logs/download" download>下载日志</a></div>
+        <div class="panel-head"><div><h2>历史记录（最近 30 天）</h2><p>按日期统计调用、成功与 Token</p></div><button class="btn soft" id="downloadLogs">下载日志</button></div>
         <div id="history" class="recent"></div>
       </div>
     </section>

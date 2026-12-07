@@ -4,16 +4,24 @@
 # 做什么：装到 /opt/gateway，生成网关令牌，建 systemd 服务并启动。
 # 不联网下载任何东西（Node.js 需已安装），不包含任何 API Key。
 set -euo pipefail
+umask 077
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEST="/opt/gateway"
 PORT="${GATEWAY_PORT:-3427}"
+if ! printf '%s' "$PORT" | grep -Eq '^[0-9]+$' || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  echo "端口无效：$PORT（须为 1-65535 的整数）"
+  exit 1
+fi
 
 if ! command -v node >/dev/null 2>&1; then
   echo "没找到 Node.js。请先安装 Node.js 18 或更新版本，再重新运行本脚本。"
   exit 1
 fi
 
+if ! id gateway >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin gateway
+fi
 mkdir -p "$DEST"
 cp "$SRC_DIR/gateway.js" "$DEST/gateway.js"
 
@@ -49,12 +57,22 @@ else
   echo "已有 config.json，保留不动。"
 fi
 
+chown -R gateway:gateway "$DEST"
+chmod 700 "$DEST"
+
 cat > /etc/systemd/system/gateway.service <<EOF
 [Unit]
 Description=Gateway
 After=network.target
 
 [Service]
+User=gateway
+Group=gateway
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=$DEST
 ExecStart=$(command -v node) $DEST/gateway.js
 WorkingDirectory=$DEST
 Restart=on-failure

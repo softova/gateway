@@ -4,6 +4,8 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const dns = require('dns');
+const net = require('net');
 const { spawn } = require('child_process');
 
 const PRICES = {
@@ -42,6 +44,10 @@ let usagePath = '';
 let server = null;
 let tunnel = { proc: null, url: '', status: 'stopped', startedAt: null, error: '' };
 let appVersion = '0.0.0'; let exePath = '';
+let adminToken = '';
+function safeEqual(a, b) { const ba = Buffer.from(String(a || '')); const bb = Buffer.from(String(b || '')); if (!ba.length || ba.length !== bb.length) return false; return crypto.timingSafeEqual(ba, bb); }
+const CLOUDFLARED_VERSION = '2026.12.0';
+const CLOUDFLARED_SHA256 = 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba';
 const UPDATE_URL = 'https://raw.githubusercontent.com/softova/gateway/main/version.json';
 function cmpVersion(a, b) { const pa = String(a).replace(/^v/, '').split('.').map(Number); const pb = String(b).replace(/^v/, '').split('.').map(Number); for (let i = 0; i < 3; i++) { if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0); } return 0; }
 async function checkUpdate() {
@@ -53,10 +59,14 @@ async function applyUpdate() {
   const info = await checkUpdate();
   if (!info.hasUpdate) return { ok: true, updated: false, current: appVersion };
   if (!exePath) throw new Error('找不到当前软件路径');
+  let updateUrl; try { updateUrl = new URL(info.url); } catch { throw new Error('更新地址无效'); }
+  const allowedHosts = ['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com', 'raw.githubusercontent.com'];
+  if (updateUrl.protocol !== 'https:' || !allowedHosts.includes(updateUrl.hostname.toLowerCase())) throw new Error('更新地址不在白名单内');
+  if (!/^[0-9a-f]{64}$/i.test(String(info.sha256 || ''))) throw new Error('更新缺少有效校验值，已拒绝');
   const got = await fetchBinary(info.url);
   if (got.status !== 200 || got.buffer.length < 1000000) throw new Error('更新下载失败');
   const hash = crypto.createHash('sha256').update(got.buffer).digest('hex');
-  if (info.sha256 && hash !== info.sha256.toLowerCase()) throw new Error('更新文件校验失败');
+  if (!safeEqual(hash, String(info.sha256).toLowerCase())) throw new Error('更新文件校验失败');
   const dir = path.join(dataDir, 'update'); fs.mkdirSync(dir, { recursive: true });
   const newExe = path.join(dir, 'Gateway-Portable.exe'); fs.writeFileSync(newExe, got.buffer);
   fs.writeFileSync(path.join(dataDir, 'update-ready.json'), JSON.stringify({ exePath, newExe, version: info.latest }));
@@ -111,13 +121,11 @@ function normalizeConfig(raw) {
   delete c.groups;
   return c;
 }
-function saveConfig() { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2)); }
+function saveConfig() { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 }); try { fs.chmodSync(configPath, 0o600); } catch {} }
 function loadConfig() {
   fs.mkdirSync(dataDir, { recursive: true });
   if (!fs.existsSync(configPath)) {
-    const legacy = process.platform === 'win32' ? 'C:\\MuseTest\\gateway\\config.json' : '';
-    if (legacy && fs.existsSync(legacy)) { try { cfg = normalizeConfig(JSON.parse(fs.readFileSync(legacy, 'utf8'))); } catch { cfg = defaultConfig(); } }
-    else cfg = defaultConfig();
+    cfg = defaultConfig();
     saveConfig();
   } else {
     try { cfg = normalizeConfig(JSON.parse(fs.readFileSync(configPath, 'utf8'))); } catch { cfg = defaultConfig(); }
@@ -150,15 +158,30 @@ function tokenMatches(req) {
   const auth = String(req.headers.authorization || '');
   const bearer = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   const x = String(req.headers['x-api-key'] || '');
-  return bearer === token || x === token;
+  return safeEqual(bearer, token) || safeEqual(x, token);
+}
+function isLoopback(req) {
+  const addr = String((req.socket && req.socket.remoteAddress) || '');
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+function hasProxyHeaders(req) {
+  const h = req.headers || {};
+  return !!(h['x-forwarded-for'] || h['x-forwarded-host'] || h['x-forwarded-proto'] || h['cf-connecting-ip'] || h['cf-ray'] || h['x-real-ip'] || h.forwarded);
+}
+function adminAllowed(req) {
+  const origin = String(req.headers.origin || '');
+  if (origin && origin !== 'null') return false;
+  if (!adminToken || !safeEqual(req.headers['x-admin-token'] || '', adminToken)) return false;
+  if (isLoopback(req) && !hasProxyHeaders(req)) return true;
+  return cfg.allowRemoteSettings === true && tokenMatches(req);
 }
 function authorized(req) {
   if (isExternal(req) || cfg.requireToken === true) return tokenMatches(req);
   if (cfg.requireToken === false) return true;
   return !cfg.gatewayToken || tokenMatches(req);
 }
-function sendJson(res, status, obj) { const body = JSON.stringify(obj); res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key', 'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS' }); res.end(body); }
-function readBody(req) { return new Promise(resolve => { let d = ''; req.on('data', c => { d += c; if (d.length > 8 * 1024 * 1024) req.destroy(); }); req.on('end', () => { try { resolve(d ? JSON.parse(d) : {}); } catch { resolve({}); } }); }); }
+function sendJson(res, status, obj, cors) { const body = JSON.stringify(obj); const headers = { 'Content-Type': 'application/json; charset=utf-8', 'X-Content-Type-Options': 'nosniff' }; if (cors) { headers['Access-Control-Allow-Origin'] = '*'; headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-API-Key'; headers['Access-Control-Allow-Methods'] = 'GET,POST,DELETE,OPTIONS'; } res.writeHead(status, headers); res.end(body); }
+function readBody(req) { return new Promise(resolve => { let d = ''; let done = false; const finish = v => { if (!done) { done = true; resolve(v); } }; req.on('data', c => { d += c; if (d.length > 8 * 1024 * 1024) { finish({}); req.destroy(); } }); req.on('end', () => { try { finish(d ? JSON.parse(d) : {}); } catch { finish({}); } }); req.on('error', () => finish({})); }); }
 function upstreamUrl(baseUrl, suffix) { return String(baseUrl || '').replace(/\/+$/, '') + suffix; }
 function fetchJson(url, options = {}) {
   return new Promise((resolve, reject) => {
@@ -174,12 +197,32 @@ function fetchJson(url, options = {}) {
     req.end();
   });
 }
-function fetchText(url, redirects = 0) {
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const p = ip.split('.').map(Number);
+    return p[0] === 0 || p[0] === 10 || p[0] === 127 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168) || (p[0] === 169 && p[1] === 254) || (p[0] === 100 && p[1] >= 64 && p[1] <= 127) || p[0] >= 224;
+  }
+  const low = String(ip).toLowerCase();
+  return low === '::1' || low === '::' || low.startsWith('fe80:') || low.startsWith('fc') || low.startsWith('fd') || low.startsWith('::ffff:127.') || low.startsWith('::ffff:10.') || low.startsWith('::ffff:192.168.') || low.startsWith('::ffff:169.254.');
+}
+async function assertSafePublicHttpsUrl(url) {
+  let u; try { u = new URL(url); } catch { throw new Error('链接无效'); }
+  if (u.protocol !== 'https:') throw new Error('只允许 https 链接');
+  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) throw new Error('不允许访问内网地址');
+  if (net.isIP(host)) { if (isPrivateIp(host)) throw new Error('不允许访问内网地址'); return u; }
+  const records = await dns.promises.lookup(host, { all: true });
+  if (!records.length || records.some(r => isPrivateIp(r.address))) throw new Error('不允许访问内网地址');
+  return u;
+}
+async function fetchText(url, redirects = 0) {
+  const u = await assertSafePublicHttpsUrl(url);
   return new Promise((resolve, reject) => {
-    const u = new URL(url); const lib = u.protocol === 'http:' ? http : https;
-    const req = lib.get(u, { headers: { 'User-Agent': 'GatewayDesktop' }, timeout: 30000 }, res => {
+    const req = https.get(u, { headers: { 'User-Agent': 'GatewayDesktop' }, timeout: 30000 }, res => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects < 5) { res.resume(); resolve(fetchText(new URL(res.headers.location, u).toString(), redirects + 1)); return; }
-      let d = ''; res.on('data', c => d += c); res.on('end', () => resolve({ status: res.statusCode, text: d, headers: res.headers }));
+      const chunks = []; let size = 0;
+      res.on('data', c => { size += c.length; if (size > 5 * 1024 * 1024) { req.destroy(new Error('响应过大')); return; } chunks.push(c); });
+      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8'), headers: res.headers }));
     });
     req.on('timeout', () => req.destroy(new Error('timeout'))); req.on('error', reject);
   });
@@ -496,6 +539,7 @@ function fromVertexResponse(json, model) {
 async function callChatUpstream(provider, keyValue, upstreamBody, timeout) {
   if (isVertex(provider)) {
     const model = String(upstreamBody.model || '').replace(/^google\//, '');
+    if (!/^[a-zA-Z0-9._-]+$/.test(model)) throw new Error('模型名无效');
     const url = upstreamUrl(provider.baseUrl || KNOWN.vertex.baseUrl, '/publishers/google/models/' + model + ':generateContent');
     const r = await fetchJson(url, { method: 'POST', headers: { 'x-goog-api-key': keyValue }, body: toVertexBody(upstreamBody, model), timeout });
     if (r.status >= 200 && r.status < 300 && r.json) { const conv = fromVertexResponse(r.json, model); return { status: r.status, text: JSON.stringify(conv), json: conv }; }
@@ -603,26 +647,28 @@ async function handleChat(req, res, body) {
   res.end((last && last.text) || JSON.stringify({ error: { message: 'all providers failed' } }));
 }
 function cloudflaredPath() {
-  const candidates = [path.join(dataDir, 'cloudflared.exe'), path.join(dataDir, 'cloudflared'), 'C:\\MuseTest\\gateway\\cloudflared.exe'];
+  const candidates = [path.join(dataDir, 'cloudflared.exe'), path.join(dataDir, 'cloudflared')];
   return candidates.find(p => fs.existsSync(p)) || candidates[0];
 }
-function fetchBinary(url, redirects = 0) {
+async function fetchBinary(url, redirects = 0) {
+  const u = await assertSafePublicHttpsUrl(url);
   return new Promise((resolve, reject) => {
-    const u = new URL(url); const lib = u.protocol === 'http:' ? http : https;
-    const req = lib.get(u, { headers: { 'User-Agent': 'GatewayDesktop' }, timeout: 120000 }, res => {
+    const req = https.get(u, { headers: { 'User-Agent': 'GatewayDesktop' }, timeout: 120000 }, res => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects < 8) { res.resume(); resolve(fetchBinary(new URL(res.headers.location, u).toString(), redirects + 1)); return; }
-      const chunks = []; res.on('data', c => chunks.push(c)); res.on('end', () => resolve({ status: res.statusCode, buffer: Buffer.concat(chunks) }));
+      const chunks = []; let size = 0;
+      res.on('data', c => { size += c.length; if (size > 200 * 1024 * 1024) { req.destroy(new Error('响应过大')); return; } chunks.push(c); });
+      res.on('end', () => resolve({ status: res.statusCode, buffer: Buffer.concat(chunks) }));
     });
     req.on('timeout', () => req.destroy(new Error('timeout'))); req.on('error', reject);
   });
 }
 async function ensureCloudflared() {
   const p = cloudflaredPath(); if (fs.existsSync(p)) return p;
-  const rel = await fetchJson('https://api.github.com/repos/cloudflare/cloudflared/releases/latest', { headers: { 'User-Agent': 'GatewayDesktop' } });
-  const asset = rel.json && rel.json.assets && rel.json.assets.find(a => a.name === 'cloudflared-windows-amd64.exe');
-  if (!asset) throw new Error('找不到 cloudflared 下载文件');
-  const got = await fetchBinary(asset.browser_download_url);
+  const downloadUrl = 'https://github.com/cloudflare/cloudflared/releases/download/' + CLOUDFLARED_VERSION + '/cloudflared-windows-amd64.exe';
+  const got = await fetchBinary(downloadUrl);
   if (got.status !== 200 || got.buffer.length < 1000000) throw new Error('cloudflared 下载失败，请检查网络后重试');
+  const hash = crypto.createHash('sha256').update(got.buffer).digest('hex');
+  if (!safeEqual(hash, CLOUDFLARED_SHA256)) throw new Error('cloudflared 校验失败，已拒绝使用');
   const tmp = p + '.tmp'; fs.writeFileSync(tmp, got.buffer); fs.renameSync(tmp, p);
   return p;
 }
@@ -654,18 +700,29 @@ async function resetTunnel() { stopTunnel(); return startTunnel(); }
 function start(options = {}) {
   dataDir = options.dataDir || process.env.GATEWAY_DATA_DIR || path.join(__dirname, '..', 'data');
   appVersion = options.appVersion || process.env.GATEWAY_APP_VERSION || '0.0.0'; exePath = options.exePath || '';
+  adminToken = options.adminToken || process.env.GATEWAY_ADMIN_TOKEN || crypto.randomBytes(24).toString('hex');
   configPath = path.join(dataDir, 'config.json'); usagePath = path.join(dataDir, 'usage.jsonl');
   loadConfig(); if (options.port) cfg.port = options.port;
   server = http.createServer(async (req, res) => {
-    const u = new URL(req.url, 'http://127.0.0.1');
-    if (req.method === 'OPTIONS') { sendJson(res, 200, { ok: true }); return; }
+    let u; try { u = new URL(req.url, 'http://127.0.0.1'); } catch { sendJson(res, 400, { error: { message: 'bad request' } }); return; }
     try {
+      if (req.method === 'OPTIONS') {
+        if (u.pathname.startsWith('/api/')) {
+          const origin = String(req.headers.origin || '');
+          if (origin && origin !== 'null') { sendJson(res, 403, { error: { message: 'forbidden' } }); return; }
+          res.writeHead(204, { 'Access-Control-Allow-Origin': 'null', 'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Token', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS' }); res.end(); return;
+        }
+        sendJson(res, 200, { ok: true }, true); return;
+      }
       if (u.pathname === '/health') { sendJson(res, 200, { ok: true }); return; }
-      const localOnly = ['/api/state', '/api/keys', '/api/keys/test', '/api/routing', '/api/sheet/import', '/api/token/reset', '/api/token/set', '/api/tunnel/start', '/api/tunnel/stop', '/api/tunnel/reset', '/api/settings', '/api/update/check', '/api/update/apply', '/api/keys/reorder', '/api/providers/reorder', '/api/logs/download'].includes(u.pathname);
-      if (localOnly && isExternal(req) && !cfg.allowRemoteSettings) { sendJson(res, 403, { error: { message: 'settings are local only' } }); return; }
+      if (u.pathname.startsWith('/api/')) {
+        if (!adminAllowed(req)) { sendJson(res, 403, { error: { message: 'forbidden' } }); return; }
+        const origin = String(req.headers.origin || '');
+        if (origin === 'null') res.setHeader('Access-Control-Allow-Origin', 'null');
+      }
       if (u.pathname === '/api/state') { sendJson(res, 200, publicState()); return; }
-      if (u.pathname === '/v1/models') { if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }); return; } const data = [{ id: 'group/free-eco', object: 'model', owned_by: 'gateway' }]; for (const c of candidates()) data.push({ id: c.provider.id + '/' + c.model, object: 'model', owned_by: c.provider.id }); sendJson(res, 200, { object: 'list', data }); return; }
-      if (u.pathname === '/v1/chat/completions' && req.method === 'POST') { if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }); return; } const body = await readBody(req); await handleChat(req, res, body); return; }
+      if (u.pathname === '/v1/models') { if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }, true); return; } const data = [{ id: 'group/free-eco', object: 'model', owned_by: 'gateway' }]; for (const c of candidates()) data.push({ id: c.provider.id + '/' + c.model, object: 'model', owned_by: c.provider.id }); sendJson(res, 200, { object: 'list', data }, true); return; }
+      if (u.pathname === '/v1/chat/completions' && req.method === 'POST') { if (!authorized(req)) { sendJson(res, 401, { error: { message: 'unauthorized' } }, true); return; } const body = await readBody(req); await handleChat(req, res, body); return; }
       if (u.pathname === '/api/keys' && req.method === 'POST') {
         const b = await readBody(req);
         if (b.action === 'delete') { const p = providerById(b.providerId); if (p) { p.keys = p.keys.filter(k => k.id !== b.keyId); p.keys.forEach((k, i) => k.priority = i + 1); if (!p.keys.length && (p.id === 'custom' || !['nvidia','cohere','cloudflare'].includes(p.id))) { cfg.providers = cfg.providers.filter(x => x.id !== p.id); cfg.routes = cfg.routes.filter(r => r.provider !== p.id); } } saveConfig(); sendJson(res, 200, { ok: true }); return; }
@@ -686,8 +743,8 @@ function start(options = {}) {
       if (u.pathname === '/api/models/preset' && req.method === 'POST') { const b = await readBody(req); const r = await presetModels(b.providerId, b.preset || 'best'); sendJson(res, 200, Object.assign({ ok: true }, r)); return; }
       if (u.pathname === '/api/routing' && req.method === 'POST') { const b = await readBody(req); if (['sequential', 'balanced'].includes(b.mode)) cfg.routingMode = b.mode; if (Array.isArray(b.routes)) cfg.routes = b.routes; saveConfig(); sendJson(res, 200, { ok: true }); return; }
       if (u.pathname === '/api/sheet/import' && req.method === 'POST') { const b = await readBody(req); const r = await importSheet(b.url || cfg.sheetUrl); sendJson(res, 200, Object.assign({ ok: true }, r)); return; }
-      if (u.pathname === '/api/token/reset' && req.method === 'POST') { cfg.gatewayToken = crypto.randomBytes(24).toString('hex'); cfg.externalAccess = true; saveConfig(); fs.writeFileSync(path.join(dataDir, 'token.txt'), cfg.gatewayToken); sendJson(res, 200, { ok: true, token: cfg.gatewayToken }); return; }
-      if (u.pathname === '/api/token/set' && req.method === 'POST') { const b = await readBody(req); const t = String(b.token || '').trim(); cfg.gatewayToken = t || crypto.randomBytes(24).toString('hex'); cfg.externalAccess = true; saveConfig(); fs.writeFileSync(path.join(dataDir, 'token.txt'), cfg.gatewayToken); sendJson(res, 200, { ok: true, token: cfg.gatewayToken }); return; }
+      if (u.pathname === '/api/token/reset' && req.method === 'POST') { cfg.gatewayToken = crypto.randomBytes(24).toString('hex'); cfg.externalAccess = true; saveConfig(); sendJson(res, 200, { ok: true, token: cfg.gatewayToken }); return; }
+      if (u.pathname === '/api/token/set' && req.method === 'POST') { const b = await readBody(req); const t = String(b.token || '').trim(); cfg.gatewayToken = t || crypto.randomBytes(24).toString('hex'); cfg.externalAccess = true; saveConfig(); sendJson(res, 200, { ok: true, token: cfg.gatewayToken }); return; }
       if (u.pathname === '/api/update/check' && req.method === 'GET') { try { sendJson(res, 200, await checkUpdate()); } catch (e) { sendJson(res, 200, { current: appVersion, hasUpdate: false, error: e.message }); } return; }
       if (u.pathname === '/api/logs/download') { const data = fs.existsSync(usagePath) ? fs.readFileSync(usagePath) : Buffer.from(''); res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename="gateway-usage.jsonl"', 'Content-Length': data.length }); res.end(data); return; }
       if (u.pathname === '/api/update/apply' && req.method === 'POST') { try { sendJson(res, 200, await applyUpdate()); } catch (e) { sendJson(res, 500, { error: { message: e.message } }); } return; }
