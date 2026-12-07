@@ -45,6 +45,11 @@ let server = null;
 let tunnel = { proc: null, url: '', status: 'stopped', startedAt: null, error: '' };
 let appVersion = '0.0.0'; let exePath = '';
 let adminToken = '';
+let secretCrypto = null;
+const ENC_PREFIX = 'enc:v1:';
+function encryptSecret(v) { const val = String(v || ''); if (!val || val.startsWith(ENC_PREFIX) || !secretCrypto) return val; try { return ENC_PREFIX + secretCrypto.encrypt(val); } catch { return val; } }
+function decryptSecret(v) { const val = String(v || ''); if (!val.startsWith(ENC_PREFIX)) return val; if (!secretCrypto) return ''; try { return secretCrypto.decrypt(val.slice(ENC_PREFIX.length)); } catch { return ''; } }
+function mapSecrets(c, fn) { if (!c || typeof c !== 'object') return c; if (c.tunnelToken) c.tunnelToken = fn(c.tunnelToken); for (const p of (Array.isArray(c.providers) ? c.providers : [])) { if (p.apiKey) p.apiKey = fn(p.apiKey); for (const k of (Array.isArray(p.keys) ? p.keys : [])) if (k.value) k.value = fn(k.value); } return c; }
 function safeEqual(a, b) { const ba = Buffer.from(String(a || '')); const bb = Buffer.from(String(b || '')); if (!ba.length || ba.length !== bb.length) return false; return crypto.timingSafeEqual(ba, bb); }
 const CLOUDFLARED_VERSION = '2026.12.0';
 const CLOUDFLARED_SHA256 = 'd0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba';
@@ -121,14 +126,14 @@ function normalizeConfig(raw) {
   delete c.groups;
   return c;
 }
-function saveConfig() { fs.mkdirSync(dataDir, { recursive: true }); fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), { mode: 0o600 }); try { fs.chmodSync(configPath, 0o600); } catch {} }
+function saveConfig() { fs.mkdirSync(dataDir, { recursive: true }); const disk = mapSecrets(JSON.parse(JSON.stringify(cfg)), encryptSecret); fs.writeFileSync(configPath, JSON.stringify(disk, null, 2), { mode: 0o600 }); try { fs.chmodSync(configPath, 0o600); } catch {} }
 function loadConfig() {
   fs.mkdirSync(dataDir, { recursive: true });
   if (!fs.existsSync(configPath)) {
     cfg = defaultConfig();
     saveConfig();
   } else {
-    try { cfg = normalizeConfig(JSON.parse(fs.readFileSync(configPath, 'utf8'))); } catch { cfg = defaultConfig(); }
+    try { cfg = normalizeConfig(mapSecrets(JSON.parse(fs.readFileSync(configPath, 'utf8')), decryptSecret)); } catch { cfg = defaultConfig(); }
     saveConfig();
   }
 }
@@ -150,7 +155,7 @@ function isExternal(req) {
   const h = req.headers || {};
   if (h['cf-connecting-ip'] || h['cf-ray'] || h['x-forwarded-for'] || h['x-forwarded-host'] || h.forwarded) return true;
   let host = String(h.host || '').toLowerCase();
-  host = host.startsWith('[') ? host.slice(1, host.indexOf(']')) : host.split(':')[0];
+  const end = host.indexOf(']'); host = host.startsWith('[') ? (end > 1 ? host.slice(1, end) : host.split(':')[0]) : host.split(':')[0];
   return host && host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && !/^192\.168\./.test(host) && !/^10\./.test(host) && !/^172\.(1[6-9]|2\d|3[0-1])\./.test(host);
 }
 function tokenMatches(req) {
@@ -715,6 +720,7 @@ async function resetTunnel() { stopTunnel(); return startTunnel(); }
 function start(options = {}) {
   dataDir = options.dataDir || process.env.GATEWAY_DATA_DIR || path.join(__dirname, '..', 'data');
   appVersion = options.appVersion || process.env.GATEWAY_APP_VERSION || '0.0.0'; exePath = options.exePath || '';
+  secretCrypto = (options.secretCrypto && typeof options.secretCrypto.encrypt === 'function' && typeof options.secretCrypto.decrypt === 'function') ? options.secretCrypto : null;
   adminToken = options.adminToken || process.env.GATEWAY_ADMIN_TOKEN || crypto.randomBytes(24).toString('hex');
   configPath = path.join(dataDir, 'config.json'); usagePath = path.join(dataDir, 'usage.jsonl');
   loadConfig(); if (options.port) cfg.port = options.port;

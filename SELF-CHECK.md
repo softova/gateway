@@ -45,3 +45,14 @@
 | NEW-08 | 已修复 | .gitignore 与 .env.example 补全 |
 
 本地打包 Node 要求已更新为 22.12+。保留项同上（/v1 CORS、Key 明文 0600 待 safeStorage、exe 未做代码签名）。
+
+## v1.0.3（OBS-01 / OBS-02 / NEW-01~02 方案 B 实测，2026-12-07）
+
+| 编号 | 结果 | 说明 |
+| --- | --- | --- |
+| OBS-01 | 已修复 | isExternal 的 Host 方括号解析改为 end > 1 判断，畸形 Host: [] 不再返回空串 |
+| OBS-02 | 已修复 | 桌面端上游 API Key 与隧道令牌经 Electron safeStorage（Windows DPAPI）加密落盘（enc:v1: 前缀），旧明文配置首次加载自动迁移加密；safeStorage 不可用或 basic_text 后端时保持明文不报错。内存与接口行为不变，/api/state 只回掩码。服务器版 gateway.js 无 Electron，保持 0600 |
+| NEW-01/02 | 方案 B 实测 | package.json 加 overrides 强制 tar ^8.1.4、glob ^13.0.6、minimatch ^11.0.10，锁文件已更新（tar 8.1.4 / glob 13.0.7 / minimatch 11.0.10，均超出漏洞版本范围）；本地 npm audit 接口被 registry 策略拦截无法复核，以 CI 打包构建成功为保留条件，构建失败则回退方案 A |
+| 代码签名 | 已知项 | 无 Authenticode 证书，未签名；更新流程已有 SHA-256 强制校验，签名待预算/证书 |
+
+验证：假 encrypt/decrypt 注入实测旧明文自动迁移为密文、加 Key 落盘密文、重启解密读回一致、无二次加密；管理接口无令牌/跨站 403、带令牌 200、SSRF 四例拦截、config.json 0600；node test.js 通过。

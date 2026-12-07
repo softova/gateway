@@ -28,6 +28,11 @@
     "dist": "electron-builder --win portable --x64",
     "start": "electron ."
   },
-  "version": "1.0.2",
-  "productName": "Gateway"
+  "version": "1.0.3",
+  "productName": "Gateway",
+  "overrides": {
+    "tar": "^8.1.4",
+    "glob": "^13.0.6",
+    "minimatch": "^11.0.10"
+  }
 }

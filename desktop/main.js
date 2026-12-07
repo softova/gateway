@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, Menu, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog, ipcMain, safeStorage } = require('electron');
 const crypto = require('crypto');
 const ADMIN_TOKEN = crypto.randomBytes(24).toString('hex');
 const path = require('path');
@@ -21,7 +21,9 @@ function getJson(url, headers) {
 async function createWindow() {
   const dir = dataDir();
   ipcMain.handle('gateway:get-admin-token', () => ADMIN_TOKEN);
-  await server.start({ dataDir: dir, port: 3427, appVersion: app.getVersion(), exePath: process.env.PORTABLE_EXECUTABLE_FILE || app.getPath('exe'), adminToken: ADMIN_TOKEN });
+  let secretCrypto = null;
+  try { const backend = typeof safeStorage.getSelectedStorageBackend === 'function' ? safeStorage.getSelectedStorageBackend() : ''; if (safeStorage.isEncryptionAvailable() && backend !== 'basic_text') secretCrypto = { encrypt: v => safeStorage.encryptString(v).toString('base64'), decrypt: v => safeStorage.decryptString(Buffer.from(v, 'base64')) }; } catch {}
+  await server.start({ secretCrypto, dataDir: dir, port: 3427, appVersion: app.getVersion(), exePath: process.env.PORTABLE_EXECUTABLE_FILE || app.getPath('exe'), adminToken: ADMIN_TOKEN });
   setInterval(() => {
     const flag = path.join(dir, 'update-ready.json');
     if (!fs.existsSync(flag)) return;
