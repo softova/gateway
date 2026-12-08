@@ -436,10 +436,13 @@ function usageStats() {
   }
   return { usage, byKey, byProvider, byModel, totalToday, okToday, tokensToday, avgLatency: latencyCount ? Math.round(latencySum / latencyCount) : null };
 }
-function markLimited(k) {
+const COOLDOWN_MS = { nvidia: [10 * 60 * 1000, 10 * 60 * 1000], gemini: [10 * 60 * 1000, 10 * 60 * 1000], cohere: [3600 * 1000, 3600 * 1000], vertex: [3600 * 1000, 3600 * 1000] };
+function cooldownFor(providerId) { return COOLDOWN_MS[providerId] || [24 * 3600 * 1000, 3600 * 1000]; }
+function markLimited(k, providerId) {
   k.state = k.state || {}; const now = Date.now();
-  if (!k.state.autoDisabled) { k.state.cooldownSince = new Date(now).toISOString(); k.state.cooldownUntil = new Date(now + 24 * 3600 * 1000).toISOString(); }
-  else { k.state.cooldownUntil = new Date(now + 3600 * 1000).toISOString(); }
+  const [first, retest] = cooldownFor(providerId);
+  if (!k.state.autoDisabled) { k.state.cooldownSince = new Date(now).toISOString(); k.state.cooldownUntil = new Date(now + first).toISOString(); }
+  else { k.state.cooldownUntil = new Date(now + retest).toISOString(); }
   k.state.nextRetestAt = k.state.cooldownUntil; k.state.autoDisabled = true; k.enabled = false;
 }
 function keyStatus(k, stats) {
@@ -595,7 +598,7 @@ async function testKey(providerId, keyId) {
   const r = await callChatUpstream(p, k.value, { model, messages: [{ role: 'user', content: 'Reply OK' }], max_tokens: 32 }, 60000);
   const latencyMs = Date.now() - started;
   k.state = k.state || {}; k.state.lastStatus = r.status; k.state.lastCheckedAt = nowIso(); k.state.lastError = r.status >= 200 && r.status < 300 ? '' : ('HTTP ' + r.status);
-  if (r.status === 429) markLimited(k); else if (r.status >= 200 && r.status < 300 && k.state.autoDisabled) { k.state.autoDisabled = false; k.state.cooldownUntil = ''; k.state.nextRetestAt = ''; k.enabled = true; }
+  if (r.status === 429) markLimited(k, providerId); else if (r.status >= 200 && r.status < 300 && k.state.autoDisabled) { k.state.autoDisabled = false; k.state.cooldownUntil = ''; k.state.nextRetestAt = ''; k.enabled = true; }
   saveConfig();
   logUsage({ ts: nowIso(), provider: p.id, model, keyId: k.id, status: r.status, ok: r.status >= 200 && r.status < 300, latencyMs, promptTokens: (r.json && r.json.usage && r.json.usage.prompt_tokens) || 0, completionTokens: (r.json && r.json.usage && r.json.usage.completion_tokens) || 0, test: true });
   return { status: r.status, ok: r.status >= 200 && r.status < 300, latencyMs };
@@ -669,7 +672,7 @@ async function handleChat(req, res, body) {
       const latencyMs = Date.now() - started;
       const ok = r.status >= 200 && r.status < 300;
       c.key.state = c.key.state || {}; c.key.state.lastStatus = r.status; c.key.state.lastCheckedAt = nowIso(); c.key.state.lastError = ok ? '' : ('HTTP ' + r.status);
-      if (r.status === 429) markLimited(c.key);
+      if (r.status === 429) markLimited(c.key, c.provider.id);
       saveConfig();
       logUsage({ ts: nowIso(), provider: c.provider.id, model: c.model, keyId: c.key.id, status: r.status, ok, latencyMs, promptTokens: (r.json && r.json.usage && r.json.usage.prompt_tokens) || 0, completionTokens: (r.json && r.json.usage && r.json.usage.completion_tokens) || 0, error: ok ? '' : ('HTTP ' + r.status) });
       if (ok) { res.writeHead(200, Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, corsEnabled() ? { 'Access-Control-Allow-Origin': '*' } : {})); res.end(r.text); return; }
@@ -798,7 +801,8 @@ function start(options = {}) {
     } catch (e) { sendJson(res, 500, { error: { message: e.message } }); }
   });
   server.startedAt = nowIso();
-  setInterval(async () => { const now = Date.now(); for (const p of cfg.providers) for (const k of p.keys) { const st = k.state || {}; if (st.autoDisabled && st.nextRetestAt && new Date(st.nextRetestAt).getTime() <= now) { try { await testKey(p.id, k.id); } catch (e) { k.state.nextRetestAt = new Date(now + 3600 * 1000).toISOString(); saveConfig(); } } } }, 60000);
+  for (const p of cfg.providers) for (const k of p.keys) { const st = k.state || {}; if (st.autoDisabled && COOLDOWN_MS[p.id]) { const cap = Date.now() + COOLDOWN_MS[p.id][0]; if (!st.nextRetestAt || new Date(st.nextRetestAt).getTime() > cap) { st.nextRetestAt = new Date(cap).toISOString(); st.cooldownUntil = st.nextRetestAt; } } }
+  setInterval(async () => { const now = Date.now(); for (const p of cfg.providers) for (const k of p.keys) { const st = k.state || {}; if (st.autoDisabled && st.nextRetestAt && new Date(st.nextRetestAt).getTime() <= now) { try { await testKey(p.id, k.id); } catch (e) { k.state.nextRetestAt = new Date(now + cooldownFor(p.id)[1]).toISOString(); saveConfig(); } } } }, 60000);
   return new Promise((resolve, reject) => { server.once('error', reject); server.listen(cfg.port, cfg.host || '127.0.0.1', () => { if (cfg.tunnelMode === 'named' && cfg.tunnelAutoStart && cfg.tunnelToken) startTunnel().catch(() => {}); resolve(server); }); });
 }
 module.exports = { start, publicState };
