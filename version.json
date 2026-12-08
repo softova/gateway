@@ -1,1 +1,1 @@
-{"version": "1.0.6", "url": "https://github.com/softova/gateway/releases/download/v1.0.6/Gateway-Portable.exe", "sha256": "7a4c24c7ed29958d0b83e1f4015b27af67afe0c022eff8e6e0e62bddac3b8d94", "notes": "Purple G logo"}
+{"version": "1.0.7", "url": "https://github.com/softova/gateway/releases/download/v1.0.7/Gateway-Portable.exe", "sha256": "ccf58f2946eabd2b36f0edc494209d550de57932788b8df2b1686a4af71bbbb0", "notes": "Per-provider cooldown"}
